@@ -1,61 +1,107 @@
 import { useEffect, useRef, useState } from "react";
+import { createFire, type Mask } from "./fire";
+import soldier1 from "../assets/soldier-1.png";
+import soldier2 from "../assets/soldier-2.png";
+import soldier3 from "../assets/soldier-3.png";
 
 /**
  * A run-and-gun mini game played on the page itself.
  * The text in <main> becomes the level: every letter is a platform tile and a target.
  * Arrows / WASD move, Shift runs, Space / W jumps, J / X fires, hold ↑ / ↓ to aim (8-way), ↓ + jump drops through, Esc exits.
+ * Destroying letters upgrades the soldier: see SOLDIERS.
  */
 
-// ---- original pixel soldier (12×16), "." = transparent ----
-const PAL: Record<string, string> = {
-  H: "#2b6cb0", V: "#7df9ff", S: "#f2c08a", J: "#e8590c", B: "#3d2b1f", P: "#2d3748", K: "#0f0f14",
-};
-const TOP = [
-  "....HHHH....",
-  "...HHHHHH...",
-  "...HVVVVH...",
-  "...HSSSSH...",
-  "....SSSS....",
-  "...JJJJJ....",
-  "..JJJJJJS...",
-  "..JJJJJJS...",
-  "..JJJJJ.....",
-  "...BBBBB....",
-];
-const LEGS = {
-  idle: ["...PPPPP....", "...PP.PP....", "...PP.PP....", "...PP.PP....", "..KKK.KKK...", "............"],
-  walk1: ["...PPPPP....", "..PP...PP...", ".PP.....PP..", ".PP.....PP..", "KKK.....KKK.", "............"],
-  walk2: ["...PPPPP....", "....PPP.....", "....PP.P....", "...PP..PP...", "...KK..KKK..", "............"],
-  jump: ["...PPPPP....", "..PP..PP....", ".PP....PP...", "KK......KK..", "............", "............"],
-};
-const PX = 3, SW = 12 * PX, SH = 16 * PX;            // sprite size on screen
-const HB = { x: 9, w: 18 };                          // hitbox (relative to sprite left)
+// ---- soldiers: cut-out puppets. Each sheet holds the parts of one soldier; coordinates below are in artwork pixels ----
+const ART = 0.4;                                     // the sheets are stored at 40% of artwork size
+const SH = 62, SW = 40;                              // sprite size on screen
+const K = SH / 587;                                  // artwork -> screen
+const CX = 234, FEET = 597;                          // artwork point that sits at the bottom centre of the sprite
+const HB = { x: 10, w: 20 };                         // hitbox (relative to sprite left)
 const G = 0.7, JUMP = 12.5, WALK = 3.2, RUN = 6.2, BULLET = 15;
 
+type Part = { sx: number; sy: number; w: number; h: number; px: number; py: number; x: number; y: number };
+// sx/sy/w/h: cell in the sheet, px/py: pivot inside the cell, x/y: where that pivot sits on the soldier
+const PARTS = {
+  body: { sx: 0, sy: 0, w: 430, h: 630, px: 234, py: 462, x: 234, y: 462 },
+  front: { sx: 430, sy: 0, w: 430, h: 630, px: 274, py: 452, x: 274, y: 452 },
+  back: { sx: 860, sy: 0, w: 430, h: 630, px: 178, py: 452, x: 178, y: 452 },
+  farArm: { sx: 0, sy: 630, w: 430, h: 630, px: 340, py: 326, x: 340, y: 326 },
+  gunArm: { sx: 430, sy: 630, w: 520, h: 240, px: 80, py: 120, x: 0, y: 0 },      // placed at the soldier's shoulder
+  pad: { sx: 960, sy: 630, w: 170, h: 150, px: 0, py: 0, x: 0, y: 250 },          // armour that stays put while the arm turns under it
+} satisfies Record<string, Part>;
+
+/** rifle: one bullet. spread: three bullets, 45° apart. rocket: slow, explodes and takes out every letter in BLAST range. */
+type Weapon = "rifle" | "spread" | "rocket";
+const ROCKET = 10, BLAST = 75;                       // rocket speed and explosion radius, px
+const SCORCH = 150;                                  // letters between BLAST and this distance may catch fire
+const HEAT = 3, REACH = 26;                          // how many times a fire can jump on to a new letter, and how far, px
+type Soldier = { name: string; weapon: Weapon; at: number; url: string; shoulder: { x: number; y: number }; pad?: boolean };
+/** Upgrades, in order: `at` is how many letters must be destroyed to become this soldier. */
+const SOLDIERS: Soldier[] = [
+  { name: "Recruit", weapon: "rifle", at: 0, url: soldier1, shoulder: { x: 125, y: 336 } },
+  { name: "Commando", weapon: "spread", at: 25, url: soldier2, shoulder: { x: 104, y: 322 } },
+  { name: "Juggernaut", weapon: "rocket", at: 100, url: soldier3, shoulder: { x: 68, y: 326 }, pad: true },
+];
+const levelFor = (kills: number) => SOLDIERS.findLastIndex((s) => kills >= s.at);
+const BARREL = { x: 365, y: -14 };                   // muzzle relative to the shoulder when aiming straight ahead
+
+const GLOW = 45;                                     // frames the upgrade ring lasts
+
 type Aim = "f" | "u" | "uf" | "d" | "df"
-// muzzle position (sprite pixels) and direction for each aim
-const AIM: Record<Aim, { mx: number; my: number; vx: number; vy: number; gun: [number, number][] }> = {
-  f: { mx: 13.5, my: 6.5, vx: 1, vy: 0, gun: [[8, 6], [9, 6], [10, 6], [11, 6], [12, 6]] },
-  u: { mx: 7.5, my: 0, vx: 0, vy: -1, gun: [[7, 1], [7, 2], [7, 3], [7, 4], [7, 5], [7, 6]] },
-  uf: { mx: 12, my: 1.5, vx: 0.72, vy: -0.72, gun: [[8, 6], [9, 5], [10, 4], [11, 3], [11, 2]] },
-  d: { mx: 7.5, my: 16, vx: 0, vy: 1, gun: [[7, 8], [7, 9], [7, 10], [7, 11], [7, 12]] },
-  df: { mx: 12, my: 11.5, vx: 0.72, vy: 0.72, gun: [[8, 7], [9, 8], [10, 9], [11, 10], [11, 11]] },
+const ANGLE: Record<Aim, number> = { f: 0, u: -Math.PI / 2, uf: -Math.PI / 4, d: Math.PI / 2, df: Math.PI / 4 }
+
+/** Muzzle position on screen, relative to the sprite's top-left corner. */
+function muzzle({ shoulder }: Soldier, aim: Aim, face: 1 | -1) {
+  const a = ANGLE[aim], c = Math.cos(a), s = Math.sin(a)
+  const ax = shoulder.x + BARREL.x * c - BARREL.y * s, ay = shoulder.y + BARREL.x * s + BARREL.y * c
+  return { x: SW / 2 + face * (ax - CX) * K, y: SH + (ay - FEET) * K }
 }
 
-type Char = { el: HTMLElement; x: number; y: number; w: number; h: number; alive: boolean; color: string };
-type Bullet = { x: number; y: number; vx: number; vy: number; life: number };
-type Bit = { x: number; y: number; vx: number; vy: number; life: number; color: string; s: number };
+type Char = { el: HTMLElement; x: number; y: number; w: number; h: number; alive: boolean; burning: boolean; color: string };
+type Fire = { c: Char; t: number; life: number; heat: number; mask?: Mask };
+type Smoke = { x: number; y: number; vx: number; life: number; max: number; r: number };   // t < 0: about to catch
+type Bullet = { x: number; y: number; vx: number; vy: number; life: number; rocket: boolean };
+type Bit = { x: number; y: number; vx: number; vy: number; life: number; color: string; s: number; g?: number };
 
-function drawSprite(ctx: CanvasRenderingContext2D, x: number, y: number, legs: string[], face: 1 | -1, aim: Aim, flash: boolean) {
-  const rows = [...TOP, ...legs], a = AIM[aim]
+type Pose = { stride: number; air: boolean; moving: boolean; face: 1 | -1; aim: Aim; flash: boolean }
+
+/** Distance from a point to the nearest edge of a letter's box (0 inside it). */
+const distTo = (c: Char, x: number, y: number) => Math.hypot(x - Math.max(c.x, Math.min(x, c.x + c.w)), y - Math.max(c.y, Math.min(y, c.y + c.h)))
+
+/** A soft grey puff, drawn once and stamped for every bit of smoke. */
+function makePuff() {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 64
+  const c = cv.getContext("2d")!, g = c.createRadialGradient(32, 32, 0, 32, 32, 32)
+  g.addColorStop(0, "rgba(150,145,142,1)"); g.addColorStop(0.5, "rgba(130,126,124,.45)"); g.addColorStop(1, "rgba(120,116,114,0)")
+  c.fillStyle = g; c.fillRect(0, 0, 64, 64)
+  return cv
+}
+
+function drawSprite(ctx: CanvasRenderingContext2D, who: Soldier, sheet: HTMLImageElement, x: number, y: number, { stride, air, moving, face, aim, flash }: Pose) {
+  if (!sheet.complete || !sheet.naturalWidth) return
+  const part = (p: Part, angle = 0, dy = 0) => {
+    ctx.save()
+    ctx.translate(p.x, p.y + dy); ctx.rotate(angle)
+    ctx.drawImage(sheet, p.sx * ART, p.sy * ART, p.w * ART, p.h * ART, -p.px, -p.py, p.w, p.h)
+    ctx.restore()
+  }
+  const swing = air || !moving ? 0 : Math.sin(stride)
+  const lift = air || !moving ? 0 : Math.cos(stride) * 26          // the leg travelling forward comes off the floor
+  const bob = air || !moving ? 0 : -Math.abs(Math.cos(stride)) * 12
   ctx.save()
-  ctx.translate(Math.round(x + (face < 0 ? SW : 0)), Math.round(y))
-  ctx.scale(face, 1)
-  rows.forEach((r, j) => [...r].forEach((c, i) => { if (c !== ".") { ctx.fillStyle = PAL[c]; ctx.fillRect(i * PX, j * PX, PX, PX) } }))
-  ctx.fillStyle = "#9aa0a6"                                   // blaster
-  for (const [gx, gy] of a.gun) ctx.fillRect(gx * PX, gy * PX, PX, PX)
-  if (flash) { ctx.fillStyle = "#ffd43b"; ctx.fillRect((a.mx - 1.5) * PX, (a.my - 1.5) * PX, 3 * PX, 3 * PX) }
+  ctx.translate(x + SW / 2, y + SH); ctx.scale(face * K, K); ctx.translate(-CX, -FEET)
+  part(PARTS.farArm, air ? -0.7 : -swing * 0.5, bob)
+  part(PARTS.back, air ? 0.55 : swing * 0.5, Math.min(0, lift))
+  part(PARTS.front, air ? -0.5 : -swing * 0.5, Math.min(0, -lift))
+  part(PARTS.body, 0, bob)
+  part({ ...PARTS.gunArm, ...who.shoulder }, ANGLE[aim], bob)
+  if (who.pad) part(PARTS.pad, 0, bob)
   ctx.restore()
+  if (flash) {
+    const m = muzzle(who, aim, face)
+    ctx.fillStyle = "#ffd43b"; ctx.beginPath(); ctx.arc(x + m.x, y + m.y, 5, 0, Math.PI * 2); ctx.fill()
+    ctx.fillStyle = "#fff8db"; ctx.beginPath(); ctx.arc(x + m.x, y + m.y, 2.5, 0, Math.PI * 2); ctx.fill()
+  }
 }
 
 /** Split every text node in root into one span per letter; returns a function that restores the DOM. */
@@ -87,6 +133,8 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     const main = document.querySelector("main") as HTMLElement
     const cv = canvas.current!, ctx = cv.getContext("2d")!
     const { chars: els, restore } = shatter(main)
+    const sheets = SOLDIERS.map((s) => { const i = new Image(); i.src = s.url; return i })   // all loaded up front so an upgrade is instant
+    const flames = createFire(), puff = makePuff(), smoke: Smoke[] = [], embers: Smoke[] = []
     let chars: Char[] = [], rows = new Map<number, Char[]>()
     // content box of main (inside its padding): where he spawns
     const bounds = () => {
@@ -99,7 +147,9 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       const sy = window.scrollY, sx = window.scrollX
       chars = els.map((el, i) => {
         const r = el.getBoundingClientRect(), old = chars[i]
-        return { el, x: r.left + sx, y: r.top + sy + r.height * 0.18, w: r.width, h: r.height * 0.7, alive: old ? old.alive : true, color: old?.color ?? getComputedStyle(el).color }
+        const box = { x: r.left + sx, y: r.top + sy + r.height * 0.18, w: r.width, h: r.height * 0.7 }
+        // keep the same object when re-measuring: fires hold on to it
+        return old ? Object.assign(old, box) : { el, ...box, alive: true, burning: false, color: getComputedStyle(el).color }
       })
       rows = new Map()
       for (const c of chars) {
@@ -111,7 +161,8 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     const resize = () => {
       const d = devicePixelRatio || 1
       cv.width = innerWidth * d; cv.height = innerHeight * d
-      ctx.setTransform(d, 0, 0, d, 0, 0); ctx.imageSmoothingEnabled = false
+      ctx.setTransform(d, 0, 0, d, 0, 0); ctx.imageSmoothingQuality = "high"
+      flames.resize(innerWidth, innerHeight)
       measure()
       box = bounds()
     }
@@ -135,15 +186,68 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       if (p.y > scrollY + innerHeight || p.y + SH < scrollY) respawn()
     }
     addEventListener("scroll", onScroll, { passive: true })
-    const bullets: Bullet[] = [], bits: Bit[] = []
+    const bullets: Bullet[] = [], bits: Bit[] = [], blasts: { x: number; y: number; t: number }[] = [], fires: Fire[] = []
     const keys = new Set<string>()
-    let kills = 0, raf = 0
+    let kills = 0, level = 0, glow = 0, raf = 0
 
-    const destroy = (c: Char) => {
+    const destroy = (c: Char, debris = 14, color = c.color) => {
       c.alive = false
       c.el.style.visibility = "hidden"
-      for (let i = 0; i < 14; i++) bits.push({ x: c.x + Math.random() * c.w, y: c.y + Math.random() * c.h, vx: (Math.random() - 0.5) * 6, vy: -Math.random() * 6, life: 40 + Math.random() * 30, color: c.color, s: 2 + Math.random() * 2 })
+      for (let i = 0; i < debris; i++) bits.push({ x: c.x + Math.random() * c.w, y: c.y + Math.random() * c.h, vx: (Math.random() - 0.5) * 6, vy: -Math.random() * 6, life: 40 + Math.random() * 30, color, s: 2 + Math.random() * 2 })
       setScore(++kills)
+      if (levelFor(kills) > level) {
+        level = levelFor(kills); glow = GLOW
+        for (let i = 0; i < 36; i++) {
+          const a = (i / 36) * Math.PI * 2, v = 3 + Math.random() * 3
+          bits.push({ x: p.x + SW / 2, y: p.y + SH / 2, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, life: 35 + Math.random() * 20, color: i % 2 ? "#7ee05a" : "#ffd43b", s: 3 })
+        }
+      }
+    }
+
+    const ignite = (c: Char, heat: number, delay: number) => {
+      if (!c.alive || c.burning) return
+      c.burning = true
+      fires.push({ c, t: -delay, life: 100 + Math.random() * 70, heat })
+    }
+    /** Letters glow, char, pass the fire on to a neighbour or two, and crumble to ash. */
+    const burn = () => {
+      for (let i = fires.length - 1; i >= 0; i--) {
+        const f = fires[i], c = f.c
+        if (!c.alive) { fires.splice(i, 1); continue }                    // shot while burning
+        if (++f.t < 0) continue
+        const el = c.el.style, k = f.t / f.life
+        if (!f.mask) {
+          f.mask = flames.mask(c.el)
+          el.transition = "color .5s"; el.color = "#ffc069"
+        } else if (k > 0.45 && k - 1 / f.life <= 0.45) {
+          el.transition = "color .7s"; el.color = "#2a1712"
+        }
+        const x = c.x + c.w / 2, y = c.y + c.h / 2
+        // c.y sits 18% down the letter's line box, see measure()
+        flames.burn(f.mask, c.x - scrollX, c.y - (c.h / 0.7) * 0.18 - Math.round(cam), Math.min(1, 0.35 + f.t / 25, (1 - k) * 2.6))
+        if (Math.random() < 0.035) embers.push({ x: x + (Math.random() - 0.5) * c.w, y, vx: (Math.random() - 0.5) * 0.8, life: 0, max: 35 + Math.random() * 50, r: 0.6 + Math.random() * 0.9 })
+        if (Math.random() < 0.02 + k * 0.03) smoke.push({ x, y: c.y - 14, vx: (Math.random() - 0.3) * 0.5, life: 0, max: 80 + Math.random() * 60, r: 5 + Math.random() * 5 })
+        if (f.heat > 0 && Math.random() < 0.02) {
+          const reach = REACH + c.h / 2, close: Char[] = []
+          for (let k = Math.floor((y - reach) / ROW); k <= Math.floor((y + reach) / ROW); k++) for (const n of rows.get(k) ?? []) if (n.alive && !n.burning && distTo(n, x, y) <= reach) close.push(n)
+          if (close.length) ignite(close[Math.floor(Math.random() * close.length)], f.heat - 1, 0)
+        }
+        if (f.t >= f.life) { fires.splice(i, 1); destroy(c, 4, "#4d4642") }
+      }
+    }
+    /** Rocket impact: destroy every letter within BLAST of the point and set fire to some of those just outside it. */
+    const explode = (x: number, y: number) => {
+      blasts.push({ x, y, t: 0 })
+      for (let k = Math.floor((y - SCORCH) / ROW); k <= Math.floor((y + SCORCH) / ROW); k++) for (const c of rows.get(k) ?? []) {
+        if (!c.alive) continue
+        const d = distTo(c, x, y), far = (d - BLAST) / (SCORCH - BLAST)       // 0 at the edge of the blast, 1 where the heat ends
+        if (far <= 0) destroy(c, 5)
+        else if (far < 1 && Math.random() < 0.7 * (1 - far)) ignite(c, HEAT, 5 + far * 45)
+      }
+      for (let i = 0; i < 24; i++) {
+        const a = Math.random() * Math.PI * 2, v = 2 + Math.random() * 6
+        bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 20 + Math.random() * 20, color: i % 2 ? "#ff922b" : "#ffd43b", s: 3, g: 0.1 })
+      }
     }
 
     const down = (e: KeyboardEvent) => {
@@ -195,9 +299,13 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       // shooting
       if (p.cool > 0) p.cool--
       if (fire && p.cool === 0) {
-        p.cool = run ? 6 : 8; p.flash = 3
-        const a = AIM[aim], mx = p.face > 0 ? a.mx * PX : SW - a.mx * PX
-        bullets.push({ x: p.x + mx, y: p.y + a.my * PX, vx: BULLET * a.vx * p.face, vy: BULLET * a.vy, life: 70 })
+        const who = SOLDIERS[level], rocket = who.weapon === "rocket"
+        p.cool = rocket ? 32 : run ? 6 : 8; p.flash = 3
+        const m = muzzle(who, aim, p.face), v = rocket ? ROCKET : BULLET
+        for (const off of who.weapon === "spread" ? [0, -Math.PI / 4, Math.PI / 4] : [0]) {
+          const a = ANGLE[aim] + off
+          bullets.push({ x: p.x + m.x, y: p.y + m.y, vx: v * Math.cos(a) * p.face, vy: v * Math.sin(a), life: rocket ? 110 : 70, rocket })
+        }
       }
       if (p.flash > 0) p.flash--
       for (let i = bullets.length - 1; i >= 0; i--) {
@@ -205,26 +313,75 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
         let hit = false
         for (let s = 0; s < 3 && !hit; s++) {             // sub-steps so fast bullets don't skip thin letters
           b.x += b.vx / 3; b.y += b.vy / 3
-          for (const c of near(b.y)) if (c.alive && b.x >= c.x && b.x <= c.x + c.w && b.y >= c.y && b.y <= c.y + c.h) { destroy(c); hit = true; break }
+          for (const c of near(b.y)) if (c.alive && b.x >= c.x && b.x <= c.x + c.w && b.y >= c.y && b.y <= c.y + c.h) { if (b.rocket) explode(b.x, b.y); else destroy(c); hit = true; break }
         }
+        if (b.rocket && !hit) bits.push({ x: b.x - b.vx, y: b.y - b.vy, vx: Math.random() - 0.5, vy: Math.random() - 0.5, life: 22, color: Math.random() < 0.4 ? "#ff922b" : "#868e96", s: 3, g: -0.02 })   // smoke
         if (hit || --b.life <= 0) bullets.splice(i, 1)
       }
-      for (let i = bits.length - 1; i >= 0; i--) { const q = bits[i]; q.x += q.vx; q.y += q.vy; q.vy += 0.35; if (--q.life <= 0) bits.splice(i, 1) }
+      for (let i = bits.length - 1; i >= 0; i--) { const q = bits[i]; q.x += q.vx; q.y += q.vy; q.vy += q.g ?? 0.35; if (--q.life <= 0) bits.splice(i, 1) }
 
+
+      burn()
 
       // draw
       ctx.clearRect(0, 0, innerWidth, innerHeight)
       const ox = scrollX, oy = Math.round(cam)
       for (const q of bits) { ctx.globalAlpha = Math.min(1, q.life / 25); ctx.fillStyle = q.color; ctx.fillRect(q.x - ox, q.y - oy, q.s, q.s) }
       ctx.globalAlpha = 1
+      for (let i = smoke.length - 1; i >= 0; i--) {
+        const q = smoke[i], t = ++q.life / q.max
+        if (t >= 1) { smoke.splice(i, 1); continue }
+        q.x += q.vx + Math.sin(q.life * 0.05 + q.r) * 0.25; q.y -= 1.1 - t * 0.5
+        const rad = q.r * (1 + t * 3.2)
+        ctx.globalAlpha = 0.17 * Math.min(1, t * 6) * (1 - t)
+        ctx.drawImage(puff, q.x - ox - rad, q.y - oy - rad, rad * 2, rad * 2)
+      }
+      ctx.globalAlpha = 1
+      for (const e of blasts) if (e.t < 7) flames.ball(e.x - ox, e.y - oy, BLAST * (0.5 + e.t * 0.08), 1.25)
+      flames.step(oy)
+      flames.draw(ctx)
+      ctx.globalCompositeOperation = "lighter"
+      for (let i = embers.length - 1; i >= 0; i--) {
+        const q = embers[i], t = ++q.life / q.max
+        if (t >= 1) { embers.splice(i, 1); continue }
+        q.x += q.vx + Math.sin(q.life * 0.16 + q.r * 9) * 0.6; q.y -= 1.7 - t * 0.7
+        const x = q.x - ox, y = q.y - oy, a = (1 - t) * (0.7 + 0.3 * Math.sin(q.life * 0.9))
+        ctx.fillStyle = "#ff5a0a"; ctx.globalAlpha = a * 0.25; ctx.beginPath(); ctx.arc(x, y, q.r * 3, 0, Math.PI * 2); ctx.fill()
+        ctx.fillStyle = t < 0.4 ? "#ffd98a" : "#ff8a2b"; ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(x, y, q.r, 0, Math.PI * 2); ctx.fill()
+      }
+      ctx.globalCompositeOperation = "source-over"
+      ctx.globalAlpha = 1
+      for (let i = blasts.length - 1; i >= 0; i--) {
+        const e = blasts[i], t = ++e.t / 10, rad = BLAST * (1 - (1 - t) ** 3)
+        if (t >= 1) { blasts.splice(i, 1); continue }
+        const x = e.x - ox, y = e.y - oy, fire = ctx.createRadialGradient(x, y, 0, x, y, rad)
+        fire.addColorStop(0, "#fff8db"); fire.addColorStop(0.35, "#ffd43b"); fire.addColorStop(0.75, "#f76707"); fire.addColorStop(1, "rgba(247,103,7,0)")
+        ctx.globalAlpha = (1 - t) * 0.8; ctx.fillStyle = fire
+        ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill()
+      }
+      ctx.globalAlpha = 1
       for (const b of bullets) {
+        if (b.rocket) {
+          ctx.save(); ctx.shadowBlur = 0; ctx.translate(b.x - ox, b.y - oy); ctx.rotate(Math.atan2(b.vy, b.vx))
+          ctx.fillStyle = "#ff922b"; ctx.beginPath(); ctx.moveTo(-8, -3); ctx.lineTo(-15 - Math.random() * 5, 0); ctx.lineTo(-8, 3); ctx.fill()   // flame
+          ctx.fillStyle = "#adb5bd"; ctx.fillRect(-8, -3, 12, 6)
+          ctx.fillStyle = "#5c636a"; ctx.fillRect(-9, -5, 4, 10)
+          ctx.fillStyle = "#7ee05a"; ctx.beginPath(); ctx.moveTo(4, -3); ctx.lineTo(10, 0); ctx.lineTo(4, 3); ctx.fill()
+          ctx.restore()
+          continue
+        }
         ctx.fillStyle = "#ffd43b"; ctx.shadowColor = "#ffd43b"; ctx.shadowBlur = 8
         ctx.beginPath(); ctx.arc(b.x - ox, b.y - oy, 3, 0, Math.PI * 2); ctx.fill()
       }
       ctx.shadowBlur = 0
       p.t += Math.abs(p.vx) > 0.5 ? (run ? 0.3 : 0.18) : 0
-      const legs = !p.ground ? LEGS.jump : Math.abs(p.vx) < 0.5 ? LEGS.idle : Math.floor(p.t) % 2 ? LEGS.walk1 : LEGS.walk2
-      drawSprite(ctx, p.x - ox, p.y - oy, legs, p.face, aim, p.flash > 0)
+      if (glow > 0) {
+        const t = 1 - --glow / GLOW                       // 0 -> 1
+        ctx.globalAlpha = 1 - t; ctx.strokeStyle = "#7ee05a"; ctx.lineWidth = 3
+        ctx.beginPath(); ctx.arc(p.x - ox + SW / 2, p.y - oy + SH / 2, 20 + t * 60, 0, Math.PI * 2); ctx.stroke()
+        ctx.globalAlpha = 1
+      }
+      drawSprite(ctx, SOLDIERS[level], sheets[level], p.x - ox, p.y - oy, { stride: p.t * 1.4, air: !p.ground, moving: Math.abs(p.vx) > 0.5, face: p.face, aim, flash: p.flash > 0 })
       raf = requestAnimationFrame(step)
     }
     raf = requestAnimationFrame(step)
@@ -236,14 +393,46 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     }
   }, [onExit])
 
+  const level = levelFor(score), who = SOLDIERS[level], next = SOLDIERS[level + 1]
+  const progress = next ? (score - who.at) / (next.at - who.at) : 1
+
   return (
     <>
       <canvas ref={canvas} className="pointer-events-none fixed inset-0 z-50 h-screen w-screen" />
-      <div data-no-game className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-lg border border-border bg-card/90 px-4 py-2 text-[11px] text-muted-foreground backdrop-blur">
-        <span className="text-primary">letters destroyed: {score}</span>
-        <span>←→ move · shift run · space jump · J fire · hold ↑/↓ to aim (↓+J blasts the floor) · ↓+space drop</span>
-        <button onClick={onExit} className="rounded border border-border px-2 py-0.5 text-foreground hover:border-primary hover:text-primary">exit (esc)</button>
+      <div data-no-game className="fixed bottom-3 left-1/2 z-50 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-border bg-card/85 py-1 pl-1 pr-1.5 text-[10px] leading-none text-muted-foreground shadow-lg shadow-black/40 backdrop-blur-md">
+        <Portrait key={level} soldier={who} />
+        <div className="w-36" role="status" aria-label={`${who.name}, ${score} letters destroyed`}>
+          <div className="flex items-baseline justify-between">
+            <span className="font-semibold text-foreground">{who.name}</span>
+            <span className="tabular-nums"><span className="text-primary">{score}</span>{next ? ` / ${next.at}` : " · max"}</span>
+          </div>
+          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-primary transition-[width] duration-200" style={{ width: `${progress * 100}%` }} />
+          </div>
+        </div>
+        <div className="hidden items-center gap-2.5 border-l border-border pl-3 lg:flex">
+          {CONTROLS.map(([label, ...keys]) => (
+            <span key={label} className="flex items-center gap-1">
+              {keys.map((k) => <kbd key={k} className="rounded border border-border bg-background/60 px-1 py-0.5 font-mono text-[9px] text-foreground">{k}</kbd>)}
+              {label}
+            </span>
+          ))}
+        </div>
+        <button onClick={onExit} aria-label="Exit game" className="flex items-center gap-1 rounded-full border border-border px-2.5 py-1.5 text-foreground transition-colors hover:border-primary hover:text-primary">
+          exit <span className="text-muted-foreground">esc</span>
+        </button>
       </div>
     </>
+  )
+}
+
+const CONTROLS = [["move", "←", "→"], ["run", "shift"], ["jump", "space"], ["fire", "J"], ["aim", "↑", "↓"], ["drop", "↓+space"]]
+
+/** The soldier's head, cropped out of his sheet. */
+function Portrait({ soldier }: { soldier: Soldier }) {
+  const k = 32 / 340                                  // a 340px square of artwork around the head fills the 32px circle
+  return (
+    <div aria-hidden className="size-8 shrink-0 rounded-full bg-secondary ring-1 ring-primary/50 animate-in zoom-in-50 duration-300"
+      style={{ backgroundImage: `url(${soldier.url})`, backgroundRepeat: "no-repeat", backgroundSize: `${1290 * k}px ${1260 * k}px`, backgroundPosition: `${-50 * k}px ${8 * k}px` }} />
   )
 }

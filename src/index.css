@@ -147,3 +147,10 @@
 /* hamburger popover */
 @keyframes menu-in { from { opacity: 0; transform: translateY(-6px) scale(.97); } }
 @keyframes menu-item { from { opacity: 0; transform: translateX(6px); } }
+
+/* Tailwind 4 leaves buttons with the arrow cursor */
+@layer base {
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
