@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 interface SectionProps {
   id: string;
   idx: number;
-  refCb: (el: HTMLElement | null) => void;
+  refCb?: (el: HTMLElement | null) => void;
   children: ReactNode;
 }
 
