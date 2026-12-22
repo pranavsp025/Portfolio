@@ -55,7 +55,7 @@ export function StreamDemo() {
   const stop = () => { run.current++; setState("done"); };
 
   return (
-    <div data-no-game className="grid gap-4 md:grid-cols-5">
+    <div data-live className="grid gap-4 md:grid-cols-5">
       <div className="flex min-h-80 flex-col rounded-lg border border-border bg-card/70 p-5 backdrop-blur md:col-span-3">
         <div className="flex items-center justify-between">
           <p className="text-[10px] uppercase tracking-widest text-accent">streaming chat · SSE (mocked)</p>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Keyboard, Mouse } from "lucide-react";
 import { createFire, type Mask } from "./fire";
 import soldier1 from "../assets/soldier-1.png";
 import soldier2 from "../assets/soldier-2.png";
@@ -8,6 +9,7 @@ import soldier3 from "../assets/soldier-3.png";
  * A run-and-gun mini game played on the page itself.
  * The text in <main> becomes the level: every letter is a platform tile and a target.
  * Arrows / WASD move, Shift runs, Space / W jumps, J / X fires, hold ↑ / ↓ to aim (8-way), ↓ + jump drops through, Esc exits.
+ * In mouse mode (toggle in the bottom bar) he aims at the pointer, at any angle, and the left button fires.
  * Destroying letters upgrades the soldier: see SOLDIERS.
  */
 
@@ -45,25 +47,32 @@ const SOLDIERS: Soldier[] = [
 const levelFor = (kills: number) => SOLDIERS.findLastIndex((s) => kills >= s.at);
 const BARREL = { x: 365, y: -14 };                   // muzzle relative to the shoulder when aiming straight ahead
 
+const REJOIN = 500;                                 // ms you stay somewhere before he follows you there
 const GLOW = 45;                                     // frames the upgrade ring lasts
 
 type Aim = "f" | "u" | "uf" | "d" | "df"
 const ANGLE: Record<Aim, number> = { f: 0, u: -Math.PI / 2, uf: -Math.PI / 4, d: Math.PI / 2, df: Math.PI / 4 }
 
+/** Angle from his shoulder to a point given relative to the sprite's top-left corner: 0 = straight ahead, positive = down. */
+function angleTo({ shoulder }: Soldier, x: number, y: number, face: 1 | -1) {
+  return Math.atan2(y - SH - (shoulder.y - FEET) * K, (x - SW / 2) * face - (shoulder.x - CX) * K)
+}
+
 /** Muzzle position on screen, relative to the sprite's top-left corner. */
-function muzzle({ shoulder }: Soldier, aim: Aim, face: 1 | -1) {
-  const a = ANGLE[aim], c = Math.cos(a), s = Math.sin(a)
+function muzzle({ shoulder }: Soldier, a: number, face: 1 | -1) {
+  const c = Math.cos(a), s = Math.sin(a)
   const ax = shoulder.x + BARREL.x * c - BARREL.y * s, ay = shoulder.y + BARREL.x * s + BARREL.y * c
   return { x: SW / 2 + face * (ax - CX) * K, y: SH + (ay - FEET) * K }
 }
 
+type Mode = "mouse" | "keyboard";
 type Char = { el: HTMLElement; x: number; y: number; w: number; h: number; alive: boolean; burning: boolean; color: string };
 type Fire = { c: Char; t: number; life: number; heat: number; mask?: Mask };
 type Smoke = { x: number; y: number; vx: number; life: number; max: number; r: number };   // t < 0: about to catch
 type Bullet = { x: number; y: number; vx: number; vy: number; life: number; rocket: boolean };
 type Bit = { x: number; y: number; vx: number; vy: number; life: number; color: string; s: number; g?: number };
 
-type Pose = { stride: number; air: boolean; moving: boolean; face: 1 | -1; aim: Aim; flash: boolean }
+type Pose = { stride: number; air: boolean; moving: boolean; face: 1 | -1; aim: number; flash: boolean }
 
 /** Distance from a point to the nearest edge of a letter's box (0 inside it). */
 const distTo = (c: Char, x: number, y: number) => Math.hypot(x - Math.max(c.x, Math.min(x, c.x + c.w)), y - Math.max(c.y, Math.min(y, c.y + c.h)))
@@ -94,7 +103,7 @@ function drawSprite(ctx: CanvasRenderingContext2D, who: Soldier, sheet: HTMLImag
   part(PARTS.back, air ? 0.55 : swing * 0.5, Math.min(0, lift))
   part(PARTS.front, air ? -0.5 : -swing * 0.5, Math.min(0, -lift))
   part(PARTS.body, 0, bob)
-  part({ ...PARTS.gunArm, ...who.shoulder }, ANGLE[aim], bob)
+  part({ ...PARTS.gunArm, ...who.shoulder }, aim, bob)
   if (who.pad) part(PARTS.pad, 0, bob)
   ctx.restore()
   if (flash) {
@@ -104,10 +113,44 @@ function drawSprite(ctx: CanvasRenderingContext2D, who: Soldier, sheet: HTMLImag
   }
 }
 
+/**
+ * Widgets marked data-live keep re-rendering, so their text can't be split up under React. For the length of the game
+ * each is hidden and a still copy takes its place; the copy can be shot to pieces and is thrown away afterwards.
+ */
+function freezeLive(root: HTMLElement) {
+  const copies: HTMLElement[] = [], clips = new Set<Element>(), undo: (() => void)[] = []
+  root.querySelectorAll<HTMLElement>("[data-live]").forEach((live) => {
+    const copy = live.cloneNode(true) as HTMLElement
+    const parts = [...live.querySelectorAll("*")].map((e) => ({ top: e.scrollTop, left: e.scrollLeft, clips: getComputedStyle(e).overflow !== "visible" }))
+    copy.removeAttribute("data-live"); copy.inert = true
+    copy.style.marginBottom = getComputedStyle(live).marginBottom      // spacing rules count the hidden original as a sibling
+    const display = live.style.display
+    live.before(copy); live.style.display = "none"
+    copy.querySelectorAll("*").forEach((e, i) => {
+      const { top, left, clips: cut } = parts[i]
+      if (cut) clips.add(e)
+      if (top || left) e.scrollTo({ top, left, behavior: "instant" })
+    })
+    copies.push(copy)
+    undo.push(() => { copy.remove(); live.style.display = display })
+  })
+  /** Is this letter scrolled or cut off out of sight inside its copy? */
+  const hidden = (el: HTMLElement, r: DOMRect) => {
+    if (!copies.some((c) => c.contains(el))) return false
+    const x = r.left + r.width / 2, y = r.top + r.height / 2
+    for (let e = el.parentElement; e && e !== root; e = e.parentElement) if (clips.has(e)) {
+      const b = e.getBoundingClientRect()
+      if (x < b.left || x > b.right || y < b.top || y > b.bottom) return true
+    }
+    return false
+  }
+  return { hidden, unfreeze: () => undo.forEach((f) => f()) }
+}
+
 /** Split every text node in root into one span per letter; returns a function that restores the DOM. */
 function shatter(root: HTMLElement): { chars: HTMLElement[]; restore: () => void } {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.nodeValue?.trim() && !(n.parentElement?.closest("script,style,[data-no-game]")) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+    acceptNode: (n) => (n.nodeValue?.trim() && !(n.parentElement?.closest("script,style,[data-live]")) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
   })
   const nodes: Text[] = []
   while (walker.nextNode()) nodes.push(walker.currentNode as Text)
@@ -128,10 +171,21 @@ function shatter(root: HTMLElement): { chars: HTMLElement[]; restore: () => void
 export function TextRunner({ onExit }: { onExit: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [score, setScore] = useState(0)
+  const [mode, setMode] = useState<Mode>("mouse")
+  const modeRef = useRef<Mode>(mode)                 // the game loop reads this, so switching doesn't restart the game
+  const switchTo = (m: Mode) => { modeRef.current = m; setMode(m) }
+
+  useEffect(() => {
+    if (mode !== "mouse") return
+    const root = document.documentElement, old = root.style.cursor
+    root.style.cursor = "crosshair"
+    return () => { root.style.cursor = old }
+  }, [mode])
 
   useEffect(() => {
     const main = document.querySelector("main") as HTMLElement
     const cv = canvas.current!, ctx = cv.getContext("2d")!
+    const { hidden, unfreeze } = freezeLive(main)
     const { chars: els, restore } = shatter(main)
     const sheets = SOLDIERS.map((s) => { const i = new Image(); i.src = s.url; return i })   // all loaded up front so an upgrade is instant
     const flames = createFire(), puff = makePuff(), smoke: Smoke[] = [], embers: Smoke[] = []
@@ -147,7 +201,7 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       const sy = window.scrollY, sx = window.scrollX
       chars = els.map((el, i) => {
         const r = el.getBoundingClientRect(), old = chars[i]
-        const box = { x: r.left + sx, y: r.top + sy + r.height * 0.18, w: r.width, h: r.height * 0.7 }
+        const box = { x: r.left + sx, y: r.top + sy + r.height * 0.18, w: hidden(el, r) ? 0 : r.width, h: r.height * 0.7 }
         // keep the same object when re-measuring: fires hold on to it
         return old ? Object.assign(old, box) : { el, ...box, alive: true, burning: false, color: getComputedStyle(el).color }
       })
@@ -178,13 +232,35 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     }
     // camera: a float position we ease toward the target, so scrolling glides instead of stepping
     let cam = scrollY, setByUs = scrollY
+    // When you scroll, the camera lets go of him and he stays where he is. Move him and it returns to him;
+    // stay where you are for REJOIN ms and he comes to you instead.
+    let free = false, look: number | null = null, lookedAt = 0
+    const letGo = () => { free = true; lookedAt = performance.now() }
+    const maxScroll = () => Math.max(0, document.documentElement.scrollHeight - innerHeight)
     respawn()
-    // you scrolled yourself: take over from there, and bring him along if he is now off screen
+    /** Drop in on the part of the page being looked at, above its first line of surviving text. */
+    const rejoin = () => {
+      const top = cam + 70, seen = chars.filter((c) => c.alive && c.w >= 1 && c.y > top + SH && c.y < cam + innerHeight * 0.85)
+      if (!seen.length) return                                           // nothing to stand on here
+      const first = Math.min(...seen.map((c) => c.y))
+      const spot = seen.filter((c) => c.y < first + 8).reduce((a, b) => (b.x < a.x ? b : a))
+      p.x = Math.max(0, spot.x + spot.w / 2 - SW / 2); p.y = top; p.vx = 0; p.vy = 0; p.drop = 0; p.ground = false
+    }
+    // the wheel is applied in the game loop, so the page and the canvas move in the same frame
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return                                              // pinch / ctrl zoom
+      e.preventDefault()
+      const px = e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? innerHeight : 1)
+      look = Math.max(0, Math.min(maxScroll(), (look ?? cam) + px))
+      letGo()
+    }
+    // scrolled some other way: scrollbar, Page Up / Down, a nav link
     const onScroll = () => {
       if (Math.abs(scrollY - setByUs) < 2) return
-      cam = setByUs = scrollY
-      if (p.y > scrollY + innerHeight || p.y + SH < scrollY) respawn()
+      cam = setByUs = scrollY; look = null
+      letGo()
     }
+    addEventListener("wheel", onWheel, { passive: false })
     addEventListener("scroll", onScroll, { passive: true })
     const bullets: Bullet[] = [], bits: Bit[] = [], blasts: { x: number; y: number; t: number }[] = [], fires: Fire[] = []
     const keys = new Set<string>()
@@ -260,18 +336,29 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
         else { p.vy = -JUMP; p.ground = false }
       }
     }
+    // mouse mode: the pointer aims, the left button fires, and clicks don't reach the page (or firing would open links)
+    let pointer: { x: number; y: number } | null = null, trigger = false
+    const ours = (e: MouseEvent) => modeRef.current === "mouse" && e.button === 0 && !(e instanceof PointerEvent && e.pointerType === "touch") && !(e.target as Element).closest?.("[data-game-bar]")
+    const onPointer = (e: PointerEvent) => { if (e.pointerType !== "touch") pointer = { x: e.clientX, y: e.clientY } }
+    const press = (e: PointerEvent) => { if (ours(e)) { onPointer(e); trigger = true } }
+    const release = () => { trigger = false }
+    const swallow = (e: MouseEvent) => { if (ours(e)) { e.preventDefault(); e.stopPropagation() } }
+    addEventListener("pointermove", onPointer)
+    addEventListener("pointerdown", press, true)
+    addEventListener("pointerup", release); addEventListener("pointercancel", release); addEventListener("blur", release)
+    addEventListener("mousedown", swallow, true); addEventListener("click", swallow, true)
     const up = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase())
     addEventListener("keydown", down); addEventListener("keyup", up)
     addEventListener("resize", resize)
 
     const step = () => {
       const left = keys.has("arrowleft") || keys.has("a"), right = keys.has("arrowright") || keys.has("d")
-      const run = keys.has("shift"), fire = keys.has("j") || keys.has("x")
+      const run = keys.has("shift"), fire = keys.has("j") || keys.has("x") || (trigger && modeRef.current === "mouse")
       const aimUp = keys.has("arrowup"), aimDown = keys.has("arrowdown") || keys.has("s"), moving = left !== right
-      const aim: Aim = aimUp ? (moving ? "uf" : "u") : aimDown ? (moving || p.ground ? "df" : "d") : "f"
+      const keyAim: Aim = modeRef.current === "mouse" ? "f" : aimUp ? (moving ? "uf" : "u") : aimDown ? (moving || p.ground ? "df" : "d") : "f"
       const speed = run ? RUN : WALK
       p.vx = left === right ? p.vx * 0.7 : (right ? speed : -speed)
-      if (left !== right) p.face = right ? 1 : -1
+      if (left !== right && !(modeRef.current === "mouse" && pointer)) p.face = right ? 1 : -1
       if (p.float) { p.vy = 0; if (left || right || keys.has(" ")) { p.float = false } }
       else p.vy = Math.min(p.vy + G, 16)
 
@@ -287,14 +374,31 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
           if (c.alive && c.x < r && c.x + c.w > l && c.y >= feetBefore - 1 && c.y <= feet) { p.y = c.y - SH; p.vy = 0; p.ground = true; break }
         }
       }
-      if (p.y > document.documentElement.scrollHeight) { cam = Math.max(0, document.documentElement.scrollHeight - innerHeight - 1); respawn() }   // fell off the page
+      if (p.y > document.documentElement.scrollHeight) { free = false; look = null; cam = Math.max(0, maxScroll() - 1); respawn() }   // fell off the page
 
       // camera: keep him between 25% and 60% of the screen height, easing toward that band
-      const maxCam = document.documentElement.scrollHeight - innerHeight
-      const sy = p.y - cam
-      const target = sy > innerHeight * 0.6 ? p.y - innerHeight * 0.6 : sy < innerHeight * 0.25 ? p.y - innerHeight * 0.25 : cam
-      cam = Math.max(0, Math.min(maxCam, cam + (target - cam) * (p.vy > 6 ? 0.25 : 0.12)))
+      if (free && (left || right || p.vy < 0) && performance.now() - lookedAt > 250) { free = false; look = null }
+      if (free) {
+        if (performance.now() - lookedAt > REJOIN) {
+          lookedAt = performance.now()
+          if (p.y + SH < cam + 60 || p.y > cam + innerHeight) rejoin()      // only if he is out of sight
+        }
+        if (look !== null) { cam += (look - cam) * 0.3; if (Math.abs(look - cam) < 0.5) { cam = look; look = null } }
+      } else {
+        const sy = p.y - cam
+        const target = sy > innerHeight * 0.6 ? p.y - innerHeight * 0.6 : sy < innerHeight * 0.25 ? p.y - innerHeight * 0.25 : cam
+        cam = Math.max(0, Math.min(maxScroll(), cam + (target - cam) * (p.vy > 6 ? 0.25 : 0.12)))
+      }
       if (Math.round(cam) !== Math.round(scrollY)) { setByUs = Math.round(cam); window.scrollTo({ top: setByUs, behavior: "instant" as ScrollBehavior }) }
+
+      // aiming
+      const mouseAim = modeRef.current === "mouse" && pointer !== null
+      let aim = ANGLE[keyAim]
+      if (mouseAim && pointer) {
+        const x = pointer.x + scrollX - p.x, y = pointer.y + Math.round(cam) - p.y
+        if (Math.abs(x - SW / 2) > 4) p.face = x > SW / 2 ? 1 : -1        // small dead zone, so he doesn't flicker when it is right above him
+        aim = angleTo(SOLDIERS[level], x, y, p.face)
+      }
 
       // shooting
       if (p.cool > 0) p.cool--
@@ -303,7 +407,7 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
         p.cool = rocket ? 32 : run ? 6 : 8; p.flash = 3
         const m = muzzle(who, aim, p.face), v = rocket ? ROCKET : BULLET
         for (const off of who.weapon === "spread" ? [0, -Math.PI / 4, Math.PI / 4] : [0]) {
-          const a = ANGLE[aim] + off
+          const a = aim + off
           bullets.push({ x: p.x + m.x, y: p.y + m.y, vx: v * Math.cos(a) * p.face, vy: v * Math.sin(a), life: rocket ? 110 : 70, rocket })
         }
       }
@@ -388,8 +492,12 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
 
     return () => {
       cancelAnimationFrame(raf)
-      removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("resize", resize); removeEventListener("scroll", onScroll)
+      removeEventListener("pointermove", onPointer); removeEventListener("pointerdown", press, true)
+      removeEventListener("pointerup", release); removeEventListener("pointercancel", release); removeEventListener("blur", release)
+      removeEventListener("mousedown", swallow, true); removeEventListener("click", swallow, true)
+      removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("resize", resize); removeEventListener("scroll", onScroll); removeEventListener("wheel", onWheel)
       restore()
+      unfreeze()
     }
   }, [onExit])
 
@@ -399,7 +507,7 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
   return (
     <>
       <canvas ref={canvas} className="pointer-events-none fixed inset-0 z-50 h-screen w-screen" />
-      <div data-no-game className="fixed bottom-3 left-1/2 z-50 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-border bg-card/85 py-1 pl-1 pr-1.5 text-[10px] leading-none text-muted-foreground shadow-lg shadow-black/40 backdrop-blur-md">
+      <div data-game-bar className="fixed bottom-3 left-1/2 z-50 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-border bg-card/85 py-1 pl-1 pr-1.5 text-[10px] leading-none text-muted-foreground shadow-lg shadow-black/40 backdrop-blur-md">
         <Portrait key={level} soldier={who} />
         <div className="w-36" role="status" aria-label={`${who.name}, ${score} letters destroyed`}>
           <div className="flex items-baseline justify-between">
@@ -411,11 +519,19 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
           </div>
         </div>
         <div className="hidden items-center gap-2.5 border-l border-border pl-3 lg:flex">
-          {CONTROLS.map(([label, ...keys]) => (
+          {CONTROLS[mode].map(([label, ...keys]) => (
             <span key={label} className="flex items-center gap-1">
               {keys.map((k) => <kbd key={k} className="rounded border border-border bg-background/60 px-1 py-0.5 font-mono text-[9px] text-foreground">{k}</kbd>)}
               {label}
             </span>
+          ))}
+        </div>
+        <div role="group" aria-label="Aim and fire with" className="flex items-center rounded-full border border-border bg-background/60 p-0.5">
+          {([["keyboard", Keyboard], ["mouse", Mouse]] as const).map(([m, Icon]) => (
+            <button key={m} aria-pressed={mode === m} onMouseDown={(e) => e.preventDefault()} onClick={() => switchTo(m)}   // no focus, or Space would press it again
+              className={`flex items-center gap-1 rounded-full px-2 py-1 transition-colors ${mode === m ? "bg-primary text-primary-foreground" : "hover:text-foreground"}`}>
+              <Icon size={11} aria-hidden /> {m}
+            </button>
           ))}
         </div>
         <button onClick={onExit} aria-label="Exit game" className="flex items-center gap-1 rounded-full border border-border px-2.5 py-1.5 text-foreground transition-colors hover:border-primary hover:text-primary">
@@ -426,7 +542,10 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
   )
 }
 
-const CONTROLS = [["move", "←", "→"], ["run", "shift"], ["jump", "space"], ["fire", "J"], ["aim", "↑", "↓"], ["drop", "↓+space"]]
+const CONTROLS: Record<Mode, string[][]> = {
+  keyboard: [["move", "←", "→"], ["run", "shift"], ["jump", "space"], ["fire", "J"], ["aim", "↑", "↓"], ["drop", "↓+space"]],
+  mouse: [["move", "A", "D"], ["run", "shift"], ["jump", "space"], ["fire", "click"], ["aim", "pointer"], ["drop", "S+space"]],
+}
 
 /** The soldier's head, cropped out of his sheet. */
 function Portrait({ soldier }: { soldier: Soldier }) {

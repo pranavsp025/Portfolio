@@ -50,7 +50,7 @@ export function LiveDashboard() {
   const color = { live: "text-primary", paused: "text-muted-foreground", reconnecting: "text-yellow-400", backfilling: "text-accent" }[status];
 
   return (
-    <div data-no-game className="rounded-lg border border-border bg-card/70 p-5 backdrop-blur">
+    <div data-live className="rounded-lg border border-border bg-card/70 p-5 backdrop-blur">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[10px] uppercase tracking-widest text-accent">live dashboard · WebSocket (mocked)</p>
         <span className={`flex items-center gap-1.5 text-[10px] uppercase tracking-widest ${color}`}>
