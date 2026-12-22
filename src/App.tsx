@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { Section } from "./components/Section";
 import { SectionHeader } from "./components/SectionHeader";
-// import { PixelGame } from "./components/PixelGame";
 
 const SECTIONS = [
   { id: "home", label: "home" },
@@ -13,6 +12,13 @@ const SECTIONS = [
 
 const PROJECTS = [
   {
+    name: "Transcriber",
+    tag: "AI · Open source",
+    desc: "Records any call on Linux and transcribes it on-device with Whisper. Tells speakers apart with ONNX voice models, keeps audio in memory only, and writes meeting summaries with Gemini on demand.",
+    stack: ["Python", "faster-whisper", "sherpa-onnx", "Gemini API", "PipeWire", "JavaScript"],
+    url: "https://github.com/pranavsp025/transcriber"
+  },
+  {
     name: "TrackPlay",
     tag: "Gaming Utilities",
     desc: "A high-performance session tracking dashboard for gamers. Live telemetry parsing, visual game-stat analytics, and low-latency data streams baked in.",
@@ -23,8 +29,10 @@ const PROJECTS = [
 
 const STACK = [
   "TypeScript", "React", "Next.js", "Vite",
-  "Tailwind", "GSAP", "Redux Toolkit", "ShadCN",
-  "Node.js", "Material UI", "CSS3", "HTML5"
+  "Tailwind", "ShadCN", "Redux Toolkit", "GraphQL",
+  "SSE & WebSockets", "GSAP", "Framer Motion", "Chart.js",
+  "Material UI", "Java · Spring Boot", "Python", "Whisper",
+  "Gemini API", "Docker", "Jest", "Node.js"
 ];
 
 export default function App() {
@@ -92,7 +100,7 @@ export default function App() {
           <div className="flex items-center gap-2 text-sm">
             <span className="inline-block h-2 w-2 rounded-full bg-primary shadow-[0_0_12px_var(--primary)]" />
             <span className="font-semibold tracking-wider">pranav.p</span>
-            <span className="text-muted-foreground">/ associate software engineer</span>
+            <span className="text-muted-foreground">/ software engineer</span>
           </div>
           <nav className="hidden gap-6 text-xs uppercase tracking-widest text-muted-foreground md:flex">
             {SECTIONS.map((s, i) => (
@@ -108,10 +116,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Right-side game rail */}
-      {/* <PixelGame /> */}
-
-      {/* <main className="relative mx-auto max-w-6xl px-6 pr-6 md:pr-40"> */}
       <main className="relative mx-auto max-w-6xl px-6 pr-6 md:pr-6">
         <Section id={SECTIONS[0].id} idx={0} refCb={(el) => (sectionRefs.current[0] = el)}>
           <div className="flex min-h-screen flex-col justify-center py-24">
@@ -124,7 +128,7 @@ export default function App() {
               that feel <span className="text-accent italic">alive</span>.
             </h1>
             <p className="mt-8 max-w-xl text-base leading-relaxed text-muted-foreground md:text-lg">
-              Associate software engineer with 2 years of experience turning heavy data loads, like live AI streaming and complex dashboards into seamless user interfaces.
+              Software engineer with 2.5 years of experience turning heavy data loads, like live AI streaming and complex dashboards, into seamless user interfaces.
             </p>
             <div className="mt-10 flex flex-wrap items-center gap-4 text-xs">
               <button
@@ -133,13 +137,7 @@ export default function App() {
               >
                 See work →
               </button>
-              <span className="text-muted-foreground">
-                scroll to explore · play the{" "}
-                <kbd className="rounded border border-border bg-card px-1.5 py-0.5">←</kbd>
-                <kbd className="rounded border border-border bg-card px-1.5 py-0.5">→</kbd>
-                <kbd className="rounded border border-border bg-card px-1.5 py-0.5">space</kbd>{" "}
-                game →
-              </span>
+              <span className="text-muted-foreground">scroll to explore</span>
             </div>
           </div>
         </Section>
@@ -155,7 +153,9 @@ export default function App() {
                 <p>
                   Experienced in engineering low-latency streaming tools and AI chatbots via <span className="text-foreground">SSE</span>, <span className="text-foreground">WebSockets</span>, and <span className="text-foreground">Event-JSON</span> parsing secured with Keycloak Auth. </p>
                 <p>
-                  Skilled in optimizing data-heavy dashboards and complex async API traffic using GraphQL (Apollo), Redux Toolkit (RTK), and REST APIs.</p>
+                  Skilled in optimizing data-heavy dashboards and complex async API traffic using GraphQL (Apollo), Redux Toolkit (RTK), and REST APIs, with Chart.js and Recharts for rich data visualization. Also work on Java Spring Boot services.</p>
+                <p>
+                  Outside work, I build AI tools in <span className="text-foreground">Python</span>, like an open-source call transcriber that runs <span className="text-foreground">Whisper</span> speech-to-text and speaker identification entirely on-device, with <span className="text-foreground">Gemini</span>-powered summaries.</p>
               </div>
               <div className="md:col-span-2 rounded-lg border border-border bg-card/60 p-6 backdrop-blur">
                 <p className="text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -163,8 +163,9 @@ export default function App() {
                 </p>
                 <ul className="mt-3 space-y-2 text-sm">
                   <li className="flex justify-between"><span className="text-muted-foreground">location</span><span>Kerala, India</span></li>
-                  <li className="flex justify-between"><span className="text-muted-foreground">role</span><span>Associate Software Engineer</span></li>
+                  <li className="flex justify-between"><span className="text-muted-foreground">role</span><span>Software Engineer</span></li>
                   {/* <li className="flex justify-between"><span className="text-muted-foreground">availability</span><span className="text-primary">open Q3</span></li> */}
+                  <li className="flex justify-between"><span className="text-muted-foreground">company</span><span>KeyValue Software Systems</span></li>
                   <li className="flex justify-between"><span className="text-muted-foreground">timezone</span><span>IST / UTC+5:30</span></li>
                 </ul>
               </div>
@@ -267,7 +268,7 @@ export default function App() {
                 </a>
               </div>
               <p className="mt-16 text-xs text-muted-foreground">
-                © 2026 Pranav · built with too much coffee and a pixel friend
+                © 2026 Pranav · built with too much coffee
               </p>
             </div>
           </div>
