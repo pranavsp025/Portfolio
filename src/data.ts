@@ -84,8 +84,8 @@ export const PROJECTS = [
   {
     name: "Transcriber",
     tag: "AI · Open source",
-    desc: "Records any call on Linux and transcribes it on-device with Whisper. Tells speakers apart with ONNX voice models, keeps audio in memory only, and writes meeting summaries with Gemini on demand.",
-    stack: ["Python", "faster-whisper", "sherpa-onnx", "Gemini API", "PipeWire", "JavaScript"],
+    desc: "Records any call on Linux and transcribes it on-device with Whisper. Cancels loudspeaker echo with a NumPy AEC (GCC-PHAT delay + frequency-domain least squares), drops repeated lines via word timestamps, tells speakers apart with ONNX voice models, and lives in a GTK top-bar app that opens meetings in a native WebKitGTK window. Gemini summaries on demand.",
+    stack: ["Python", "faster-whisper", "NumPy · DSP", "sherpa-onnx", "GTK 3 · WebKitGTK", "Gemini API", "PipeWire", "JavaScript"],
     url: "https://github.com/pranavsp025/transcriber",
   },
   {

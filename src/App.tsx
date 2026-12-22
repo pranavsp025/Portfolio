@@ -24,6 +24,7 @@ const STACK = [
   "SSE & WebSockets", "GSAP", "Framer Motion", "Chart.js",
   "Material UI", "Java · Spring Boot", "Python", "Whisper",
   "Gemini API", "Docker", "Jest", "Node.js",
+  "NumPy · DSP", "Echo cancellation", "sherpa-onnx", "GTK · WebKitGTK",
 ];
 
 const btn = "rounded-md border px-4 py-2 font-medium uppercase tracking-widest transition-all";
