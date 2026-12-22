@@ -154,7 +154,7 @@ export default function App() {
                 Résumé ↓
               </a>
               <button onClick={() => setPlaying(true)} title="Play: shoot the letters off this page" aria-label="Play the letter game"
-                className="hidden h-[34px] w-[34px] place-items-center rounded-md border border-accent bg-accent/10 text-accent transition-all hover:bg-accent hover:text-accent-foreground hover:shadow-[0_0_24px_var(--accent)] md:grid">
+                className="grid h-[34px] w-[34px] place-items-center rounded-md border border-accent bg-accent/10 text-accent transition-all hover:bg-accent hover:text-accent-foreground hover:shadow-[0_0_24px_var(--accent)]">
                 <Gamepad2 size={16} />
               </button>
             </div>

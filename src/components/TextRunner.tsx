@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, Mouse } from "lucide-react";
 import { createFire, type Mask } from "./fire";
+import { noTouch } from "../lib/touch-input";
+import { TouchControls } from "./TouchControls";
 import soldier1 from "../assets/soldier-1.png";
 import soldier2 from "../assets/soldier-2.png";
 import soldier3 from "../assets/soldier-3.png";
@@ -10,6 +12,7 @@ import soldier3 from "../assets/soldier-3.png";
  * The text in <main> becomes the level: every letter is a platform tile and a target.
  * Arrows / WASD move, Shift runs, Space / W jumps, J / X fires, hold ↑ / ↓ to aim (8-way), ↓ + jump drops through, Esc exits.
  * In mouse mode (toggle in the bottom bar) he aims at the pointer, at any angle, and the left button fires.
+ * On a touch screen he is driven by two sticks instead, see TouchControls.
  * Destroying letters upgrades the soldier: see SOLDIERS.
  */
 
@@ -65,7 +68,7 @@ function muzzle({ shoulder }: Soldier, a: number, face: 1 | -1) {
   return { x: SW / 2 + face * (ax - CX) * K, y: SH + (ay - FEET) * K }
 }
 
-type Mode = "mouse" | "keyboard";
+type Mode = "mouse" | "keyboard" | "touch";
 type Char = { el: HTMLElement; x: number; y: number; w: number; h: number; alive: boolean; burning: boolean; color: string };
 type Fire = { c: Char; t: number; life: number; heat: number; mask?: Mask };
 type Smoke = { x: number; y: number; vx: number; life: number; max: number; r: number };   // t < 0: about to catch
@@ -171,9 +174,10 @@ function shatter(root: HTMLElement): { chars: HTMLElement[]; restore: () => void
 export function TextRunner({ onExit }: { onExit: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [score, setScore] = useState(0)
-  const [mode, setMode] = useState<Mode>("mouse")
+  const [mode, setMode] = useState<Mode>(() => (matchMedia("(hover: none) and (pointer: coarse)").matches ? "touch" : "mouse"))
+  const thumbs = useRef(noTouch())
   const modeRef = useRef<Mode>(mode)                 // the game loop reads this, so switching doesn't restart the game
-  const switchTo = (m: Mode) => { modeRef.current = m; setMode(m) }
+  const switchTo = (m: Mode) => { modeRef.current = m; thumbs.current = noTouch(); setMode(m) }
 
   useEffect(() => {
     if (mode !== "mouse") return
@@ -213,7 +217,8 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     }
     const near = (y: number) => rows.get(Math.floor(y / ROW)) ?? []
     const resize = () => {
-      const d = devicePixelRatio || 1
+      const d = Math.min(2, devicePixelRatio || 1)                       // phones go up to 3-4x: not worth the painting
+      cv.style.width = `${innerWidth}px`; cv.style.height = `${innerHeight}px`   // not 100vh, which ignores a phone's address bar
       cv.width = innerWidth * d; cv.height = innerHeight * d
       ctx.setTransform(d, 0, 0, d, 0, 0); ctx.imageSmoothingQuality = "high"
       flames.resize(innerWidth, innerHeight)
@@ -264,6 +269,7 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     addEventListener("scroll", onScroll, { passive: true })
     const bullets: Bullet[] = [], bits: Bit[] = [], blasts: { x: number; y: number; t: number }[] = [], fires: Fire[] = []
     const keys = new Set<string>()
+    let touchAim = 0, pulled = false                 // right stick: last angle, kept when it is let go; left stick: already pulled down
     let kills = 0, level = 0, glow = 0, raf = 0
 
     const destroy = (c: Char, debris = 14, color = c.color) => {
@@ -338,11 +344,17 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     }
     // mouse mode: the pointer aims, the left button fires, and clicks don't reach the page (or firing would open links)
     let pointer: { x: number; y: number } | null = null, trigger = false
-    const ours = (e: MouseEvent) => modeRef.current === "mouse" && e.button === 0 && !(e instanceof PointerEvent && e.pointerType === "touch") && !(e.target as Element).closest?.("[data-game-bar]")
+    const onBar = (e: Event) => !!(e.target as Element).closest?.("[data-game-bar]")
     const onPointer = (e: PointerEvent) => { if (e.pointerType !== "touch") pointer = { x: e.clientX, y: e.clientY } }
-    const press = (e: PointerEvent) => { if (ours(e)) { onPointer(e); trigger = true } }
+    const press = (e: PointerEvent) => {
+      if (onBar(e)) return
+      // a touch screen on a laptop: whatever is used on the page takes over
+      const want: Mode = e.pointerType === "touch" ? "touch" : modeRef.current === "touch" ? "mouse" : modeRef.current
+      if (want !== modeRef.current) { modeRef.current = want; thumbs.current = noTouch(); setMode(want) }
+      if (want === "mouse" && e.button === 0) { onPointer(e); trigger = true }
+    }
     const release = () => { trigger = false }
-    const swallow = (e: MouseEvent) => { if (ours(e)) { e.preventDefault(); e.stopPropagation() } }
+    const swallow = (e: MouseEvent) => { if (modeRef.current !== "keyboard" && e.button === 0 && !onBar(e)) { e.preventDefault(); e.stopPropagation() } }
     addEventListener("pointermove", onPointer)
     addEventListener("pointerdown", press, true)
     addEventListener("pointerup", release); addEventListener("pointercancel", release); addEventListener("blur", release)
@@ -352,8 +364,9 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     addEventListener("resize", resize)
 
     const step = () => {
-      const left = keys.has("arrowleft") || keys.has("a"), right = keys.has("arrowright") || keys.has("d")
-      const run = keys.has("shift"), fire = keys.has("j") || keys.has("x") || (trigger && modeRef.current === "mouse")
+      const th = thumbs.current, touch = modeRef.current === "touch"
+      const left = keys.has("arrowleft") || keys.has("a") || th.mx < -0.3, right = keys.has("arrowright") || keys.has("d") || th.mx > 0.3
+      const run = keys.has("shift") || Math.abs(th.mx) > 0.9, fire = th.fire || keys.has("j") || keys.has("x") || (trigger && modeRef.current === "mouse")
       const aimUp = keys.has("arrowup"), aimDown = keys.has("arrowdown") || keys.has("s"), moving = left !== right
       const keyAim: Aim = modeRef.current === "mouse" ? "f" : aimUp ? (moving ? "uf" : "u") : aimDown ? (moving || p.ground ? "df" : "d") : "f"
       const speed = run ? RUN : WALK
@@ -361,6 +374,10 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       if (left !== right && !(modeRef.current === "mouse" && pointer)) p.face = right ? 1 : -1
       if (p.float) { p.vy = 0; if (left || right || keys.has(" ")) { p.float = false } }
       else p.vy = Math.min(p.vy + G, 16)
+
+      if (th.my < -0.55 && p.ground) { p.vy = -JUMP; p.ground = false }
+      if (th.my < 0.4) pulled = false
+      else if (th.my > 0.75 && p.ground && !pulled) { pulled = true; p.drop = 12 }      // one drop per pull, or he would fall through everything
 
       // move + land on the top edge of letters while falling
       const feetBefore = p.y + SH
@@ -394,7 +411,13 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       // aiming
       const mouseAim = modeRef.current === "mouse" && pointer !== null
       let aim = ANGLE[keyAim]
-      if (mouseAim && pointer) {
+      if (touch) {
+        if (th.aiming && Math.hypot(th.ax, th.ay) > 0.25) {
+          if (Math.abs(th.ax) > 0.12) p.face = th.ax > 0 ? 1 : -1
+          touchAim = Math.atan2(th.ay, th.ax * p.face)
+        }
+        if (!aimUp && !aimDown) aim = touchAim
+      } else if (mouseAim && pointer) {
         const x = pointer.x + scrollX - p.x, y = pointer.y + Math.round(cam) - p.y
         if (Math.abs(x - SW / 2) > 4) p.face = x > SW / 2 ? 1 : -1        // small dead zone, so he doesn't flicker when it is right above him
         aim = angleTo(SOLDIERS[level], x, y, p.face)
@@ -506,8 +529,9 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
 
   return (
     <>
-      <canvas ref={canvas} className="pointer-events-none fixed inset-0 z-50 h-screen w-screen" />
-      <div data-game-bar className="fixed bottom-3 left-1/2 z-50 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-border bg-card/85 py-1 pl-1 pr-1.5 text-[10px] leading-none text-muted-foreground shadow-lg shadow-black/40 backdrop-blur-md">
+      <canvas ref={canvas} className="pointer-events-none fixed left-0 top-0 z-50" />
+      {mode === "touch" && <TouchControls onInput={(change) => { Object.assign(thumbs.current, change) }} />}
+      <div data-game-bar className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-border bg-card/85 py-1 pl-1 pr-1.5 text-[10px] leading-none text-muted-foreground shadow-lg shadow-black/40 backdrop-blur-md">
         <Portrait key={level} soldier={who} />
         <div className="w-36" role="status" aria-label={`${who.name}, ${score} letters destroyed`}>
           <div className="flex items-baseline justify-between">
@@ -518,31 +542,31 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
             <div className="h-full rounded-full bg-primary transition-[width] duration-200" style={{ width: `${progress * 100}%` }} />
           </div>
         </div>
-        <div className="hidden items-center gap-2.5 border-l border-border pl-3 lg:flex">
+        {mode !== "touch" && <div className="hidden items-center gap-2.5 border-l border-border pl-3 lg:flex">
           {CONTROLS[mode].map(([label, ...keys]) => (
             <span key={label} className="flex items-center gap-1">
               {keys.map((k) => <kbd key={k} className="rounded border border-border bg-background/60 px-1 py-0.5 font-mono text-[9px] text-foreground">{k}</kbd>)}
               {label}
             </span>
           ))}
-        </div>
-        <div role="group" aria-label="Aim and fire with" className="flex items-center rounded-full border border-border bg-background/60 p-0.5">
+        </div>}
+        {mode !== "touch" && <div role="group" aria-label="Aim and fire with" className="flex items-center rounded-full border border-border bg-background/60 p-0.5">
           {([["keyboard", Keyboard], ["mouse", Mouse]] as const).map(([m, Icon]) => (
             <button key={m} aria-pressed={mode === m} onMouseDown={(e) => e.preventDefault()} onClick={() => switchTo(m)}   // no focus, or Space would press it again
               className={`flex items-center gap-1 rounded-full px-2 py-1 transition-colors ${mode === m ? "bg-primary text-primary-foreground" : "hover:text-foreground"}`}>
               <Icon size={11} aria-hidden /> {m}
             </button>
           ))}
-        </div>
+        </div>}
         <button onClick={onExit} aria-label="Exit game" className="flex items-center gap-1 rounded-full border border-border px-2.5 py-1.5 text-foreground transition-colors hover:border-primary hover:text-primary">
-          exit <span className="text-muted-foreground">esc</span>
+          exit {mode !== "touch" && <span className="text-muted-foreground">esc</span>}
         </button>
       </div>
     </>
   )
 }
 
-const CONTROLS: Record<Mode, string[][]> = {
+const CONTROLS: Record<Exclude<Mode, "touch">, string[][]> = {
   keyboard: [["move", "←", "→"], ["run", "shift"], ["jump", "space"], ["fire", "J"], ["aim", "↑", "↓"], ["drop", "↓+space"]],
   mouse: [["move", "A", "D"], ["run", "shift"], ["jump", "space"], ["fire", "click"], ["aim", "pointer"], ["drop", "S+space"]],
 }

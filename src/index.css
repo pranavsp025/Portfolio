@@ -154,3 +154,9 @@
     cursor: pointer;
   }
 }
+
+/* touch controls hint: stays readable, then fades */
+@keyframes hint-out {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
