@@ -6,6 +6,9 @@ import { TouchControls } from "./TouchControls";
 import soldier1 from "../assets/soldier-1.png";
 import soldier2 from "../assets/soldier-2.png";
 import soldier3 from "../assets/soldier-3.png";
+import nightops1 from "../assets/nightops-1.png";
+import nightops2 from "../assets/nightops-2.png";
+import nightops3 from "../assets/nightops-3.png";
 
 /**
  * A run-and-gun mini game played on the page itself.
@@ -24,7 +27,7 @@ const K = SH / 587;                                  // artwork -> screen
 const CX = 234, FEET = 597;                          // artwork point that sits at the bottom centre of the sprite
 const HB = { x: 10, w: 20 };                         // hitbox (relative to sprite left)
 const G = 0.7, JUMP = 12.5, WALK = 3.2, RUN = 6.2, BULLET = 15;
-const THUMB = 2.6;                                   // top speed with the touch stick; pushing it less far is slower
+const THUMB = 2;                                   // top speed with the touch stick; pushing it less far is slower
 const FRAME = 1000 / 60;                             // the game advances 60 times a second, also on 90-144 Hz screens
 
 type Part = { sx: number; sy: number; w: number; h: number; px: number; py: number; x: number; y: number };
@@ -43,15 +46,32 @@ type Weapon = "rifle" | "spread" | "rocket";
 const ROCKET = 10, BLAST = 75;                       // rocket speed and explosion radius, px
 const SCORCH = 150;                                  // letters between BLAST and this distance may catch fire
 const HEAT = 3, REACH = 26;                          // how many times a fire can jump on to a new letter, and how far, px
-type Soldier = { name: string; weapon: Weapon; at: number; url: string; shoulder: { x: number; y: number }; pad?: boolean };
+/** How a soldier looks: his sheet, and in artwork pixels where the arm sits on his body and where the muzzle is from there. */
+type Look = { url: string; shoulder: { x: number; y: number }; barrel: { x: number; y: number }; pad?: boolean };
+type Soldier = { name: string; weapon: Weapon; at: number } & Look;
 /** Upgrades, in order: `at` is how many letters must be destroyed to become this soldier. */
-const SOLDIERS: Soldier[] = [
-  { name: "Recruit", weapon: "rifle", at: 0, url: soldier1, shoulder: { x: 125, y: 336 } },
-  { name: "Commando", weapon: "spread", at: 25, url: soldier2, shoulder: { x: 104, y: 322 } },
-  { name: "Juggernaut", weapon: "rocket", at: 100, url: soldier3, shoulder: { x: 68, y: 326 }, pad: true },
+const RANKS: { name: string; weapon: Weapon; at: number }[] = [
+  { name: "Recruit", weapon: "rifle", at: 0 },
+  { name: "Commando", weapon: "spread", at: 25 },
+  { name: "Juggernaut", weapon: "rocket", at: 100 },
 ];
-const levelFor = (kills: number) => SOLDIERS.findLastIndex((s) => kills >= s.at);
-const BARREL = { x: 365, y: -14 };                   // muzzle relative to the shoulder when aiming straight ahead
+type Skin = "nightops" | "classic";
+const FIRST_SKIN: Skin = "nightops";
+const LOOKS: Record<Skin, Look[]> = {
+  nightops: [
+    { url: nightops1, shoulder: { x: 125, y: 336 }, barrel: { x: 365, y: -40 } },
+    { url: nightops2, shoulder: { x: 140, y: 322 }, barrel: { x: 412, y: -40 } },
+    { url: nightops3, shoulder: { x: 80, y: 326 }, barrel: { x: 400, y: -24 }, pad: true },
+  ],
+  classic: [
+    { url: soldier1, shoulder: { x: 125, y: 336 }, barrel: { x: 365, y: -14 } },
+    { url: soldier2, shoulder: { x: 104, y: 322 }, barrel: { x: 365, y: -14 } },
+    { url: soldier3, shoulder: { x: 68, y: 326 }, barrel: { x: 365, y: -14 }, pad: true },
+  ],
+};
+const army = (skin: Skin): Soldier[] => RANKS.map((r, i) => ({ ...r, ...LOOKS[skin][i] }));
+const SOLDIERS: Record<Skin, Soldier[]> = { nightops: army("nightops"), classic: army("classic") };
+const levelFor = (kills: number) => RANKS.findLastIndex((r) => kills >= r.at);
 
 const REJOIN = 500;                                 // ms you stay somewhere before he follows you there
 const CARDS = '[class*="bg-card/"]';                 // the page's boxes
@@ -68,9 +88,9 @@ function angleTo({ shoulder }: Soldier, x: number, y: number, face: 1 | -1) {
 }
 
 /** Muzzle position on screen, relative to the sprite's top-left corner. */
-function muzzle({ shoulder }: Soldier, a: number, face: 1 | -1) {
+function muzzle({ shoulder, barrel }: Soldier, a: number, face: 1 | -1) {
   const c = Math.cos(a), s = Math.sin(a)
-  const ax = shoulder.x + BARREL.x * c - BARREL.y * s, ay = shoulder.y + BARREL.x * s + BARREL.y * c
+  const ax = shoulder.x + barrel.x * c - barrel.y * s, ay = shoulder.y + barrel.x * s + barrel.y * c
   return { x: SW / 2 + face * (ax - CX) * K, y: SH + (ay - FEET) * K }
 }
 
@@ -191,6 +211,9 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [score, setScore] = useState(0)
   const [mode, setMode] = useState<Mode>(() => (matchMedia("(hover: none) and (pointer: coarse)").matches ? "touch" : "mouse"))
+  const [skin, setSkin] = useState<Skin>(FIRST_SKIN)
+  const skinRef = useRef<Skin>(skin)                 // read by the game loop, like modeRef
+  const switchSkin = () => { skinRef.current = skin === "nightops" ? "classic" : "nightops"; setSkin(skinRef.current) }
   const thumbs = useRef(noTouch())
   const modeRef = useRef<Mode>(mode)                 // the game loop reads this, so switching doesn't restart the game
   const switchTo = (m: Mode) => { modeRef.current = m; thumbs.current = noTouch(); setMode(m) }
@@ -210,7 +233,9 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     main.style.isolation = "isolate"                 // and stays in front of the page background, see breakCards
     const { hidden, unfreeze } = freezeLive(main)
     const { chars: els, restore } = shatter(main)
-    const sheets = SOLDIERS.map((s) => { const i = new Image(); i.src = s.url; return i })   // all loaded up front so an upgrade is instant
+    // all loaded up front, so an upgrade or another character is instant
+    const load = (who: Soldier[]) => who.map((s) => { const i = new Image(); i.src = s.url; return i })
+    const sheets: Record<Skin, HTMLImageElement[]> = { nightops: load(SOLDIERS.nightops), classic: load(SOLDIERS.classic) }
     const flames = createFire(), puff = makePuff(), smoke: Smoke[] = [], embers: Smoke[] = []
     const cardOf = new Map<Char, Card>(), touched = new Set<Card>(), swings: Swing[] = [], broken: HTMLElement[] = []
     let chars: Char[] = [], rows = new Map<number, Char[]>()
@@ -392,7 +417,10 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       if (k === "escape") return onExit()
       if (["arrowleft", "arrowright", "arrowup", "arrowdown", " ", "a", "d", "w", "s", "j", "x", "shift"].includes(k)) e.preventDefault()
       keys.add(k)
-      if ((k === " " || k === "w") && p.ground) {
+      // the arrows alone do it all in mouse mode: laptops freeze the touchpad while a letter key or Space is held
+      const arrows = modeRef.current === "mouse"
+      if (arrows && k === "arrowdown" && p.ground && !e.repeat) p.drop = 12
+      if ((k === " " || k === "w" || (arrows && k === "arrowup")) && p.ground) {
         if (keys.has("arrowdown") || keys.has("s")) p.drop = 12          // ↓ + jump: drop through the text
         else { p.vy = -JUMP; p.ground = false }
       }
@@ -450,10 +478,14 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
           if (c.alive && c.x < r && c.x + c.w > l && c.y >= feetBefore - 1 && c.y <= feet) { p.y = c.y - SH; p.vy = 0; p.ground = true; break }
         }
       }
-      if (p.y > document.documentElement.scrollHeight) { free = false; look = null; cam = Math.max(0, maxScroll() - 1); respawn() }   // fell off the page
+      // the bottom of the last screen is solid ground, also when he drops through text
+      const floor = maxScroll() + innerHeight - SH
+      if (p.y >= floor) { p.y = floor; p.vy = 0; p.ground = true }
 
       // camera: keep him between 25% and 60% of the screen height, easing toward that band
-      if (free && (left || right || p.vy < 0) && performance.now() - lookedAt > 250) { free = false; look = null }
+      // moving him brings the camera back, and so does a fall: past the lower part of the screen the page goes with him
+      const falling = p.vy > 6 && p.y - cam > innerHeight * 0.6 && p.y - cam < innerHeight + 300
+      if (free && (left || right || p.vy < 0 || falling) && performance.now() - lookedAt > 250) { free = false; look = null }
       if (free) {
         if (performance.now() - lookedAt > REJOIN) {
           lookedAt = performance.now()
@@ -479,13 +511,13 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       } else if (mouseAim && pointer) {
         const x = pointer.x + scrollX - p.x, y = pointer.y + Math.round(cam) - p.y
         if (Math.abs(x - SW / 2) > 4) p.face = x > SW / 2 ? 1 : -1        // small dead zone, so he doesn't flicker when it is right above him
-        aim = angleTo(SOLDIERS[level], x, y, p.face)
+        aim = angleTo(SOLDIERS[skinRef.current][level], x, y, p.face)
       }
 
       // shooting
       if (p.cool > 0) p.cool--
       if (fire && p.cool === 0) {
-        const who = SOLDIERS[level], rocket = who.weapon === "rocket"
+        const who = SOLDIERS[skinRef.current][level], rocket = who.weapon === "rocket"
         p.cool = rocket ? 32 : run ? 6 : 8; p.flash = 3
         const m = muzzle(who, aim, p.face), v = rocket ? ROCKET : BULLET
         for (const off of who.weapon === "spread" ? [0, -Math.PI / 4, Math.PI / 4] : [0]) {
@@ -567,7 +599,7 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
         ctx.beginPath(); ctx.arc(p.x - ox + SW / 2, p.y - oy + SH / 2, 20 + t * 60, 0, Math.PI * 2); ctx.stroke()
         ctx.globalAlpha = 1
       }
-      drawSprite(ctx, SOLDIERS[level], sheets[level], p.x - ox, p.y - oy, { stride: p.t * 1.4, air: !p.ground, moving: Math.abs(p.vx) > 0.5, face: p.face, aim, flash: p.flash > 0 })
+      drawSprite(ctx, SOLDIERS[skinRef.current][level], sheets[skinRef.current][level], p.x - ox, p.y - oy, { stride: p.t * 1.4, air: !p.ground, moving: Math.abs(p.vx) > 0.5, face: p.face, aim, flash: p.flash > 0 })
     }
     raf = requestAnimationFrame(step)
 
@@ -584,15 +616,18 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     }
   }, [onExit])
 
-  const level = levelFor(score), who = SOLDIERS[level], next = SOLDIERS[level + 1]
+  const level = levelFor(score), who = SOLDIERS[skin][level], next = SOLDIERS[skin][level + 1]
   const progress = next ? (score - who.at) / (next.at - who.at) : 1
 
   return (
     <>
-      <canvas ref={canvas} className="pointer-events-none fixed left-0 top-0 z-50" />
+      <canvas ref={canvas} className="pointer-events-none fixed left-0 top-0 z-[51]" />{/* over the bar, or it would hide him at the bottom of the page */}
       {mode === "touch" && <TouchControls onInput={(change) => { Object.assign(thumbs.current, change) }} />}
       <div data-game-bar className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-border bg-card/85 py-1 pl-1 pr-1.5 text-[10px] leading-none text-muted-foreground shadow-lg shadow-black/40 backdrop-blur-md">
-        <Portrait key={level} soldier={who} />
+        <button onClick={switchSkin} onMouseDown={(e) => e.preventDefault()} title="Switch character" aria-label="Switch character"
+          className="shrink-0 cursor-pointer rounded-full transition-transform hover:scale-110 active:scale-95">
+          <Portrait key={who.url} soldier={who} />
+        </button>
         <div className="w-36" role="status" aria-label={`${who.name}, ${score} letters destroyed`}>
           <div className="flex items-baseline justify-between">
             <span className="font-semibold text-foreground">{who.name}</span>
@@ -628,7 +663,7 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
 
 const CONTROLS: Record<Exclude<Mode, "touch">, string[][]> = {
   keyboard: [["move", "←", "→"], ["run", "shift"], ["jump", "space"], ["fire", "J"], ["aim", "↑", "↓"], ["drop", "↓+space"]],
-  mouse: [["move", "A", "D"], ["run", "shift"], ["jump", "space"], ["fire", "click"], ["aim", "pointer"], ["drop", "S+space"]],
+  mouse: [["move", "←", "→"], ["run", "shift"], ["jump", "↑"], ["drop", "↓"], ["fire", "hold click"], ["aim", "pointer"]],
 }
 
 /** The soldier's head, cropped out of his sheet. */
