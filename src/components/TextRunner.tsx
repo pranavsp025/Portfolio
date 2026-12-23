@@ -14,6 +14,7 @@ import soldier3 from "../assets/soldier-3.png";
  * In mouse mode (toggle in the bottom bar) he aims at the pointer, at any angle, and the left button fires.
  * On a touch screen he is driven by two sticks instead, see TouchControls.
  * Destroying letters upgrades the soldier: see SOLDIERS.
+ * A card that has lost nearly all its letters breaks loose and hangs from one corner: see CARDS.
  */
 
 // ---- soldiers: cut-out puppets. Each sheet holds the parts of one soldier; coordinates below are in artwork pixels ----
@@ -23,6 +24,8 @@ const K = SH / 587;                                  // artwork -> screen
 const CX = 234, FEET = 597;                          // artwork point that sits at the bottom centre of the sprite
 const HB = { x: 10, w: 20 };                         // hitbox (relative to sprite left)
 const G = 0.7, JUMP = 12.5, WALK = 3.2, RUN = 6.2, BULLET = 15;
+const THUMB = 2.6;                                   // top speed with the touch stick; pushing it less far is slower
+const FRAME = 1000 / 60;                             // the game advances 60 times a second, also on 90-144 Hz screens
 
 type Part = { sx: number; sy: number; w: number; h: number; px: number; py: number; x: number; y: number };
 // sx/sy/w/h: cell in the sheet, px/py: pivot inside the cell, x/y: where that pivot sits on the soldier
@@ -51,6 +54,9 @@ const levelFor = (kills: number) => SOLDIERS.findLastIndex((s) => kills >= s.at)
 const BARREL = { x: 365, y: -14 };                   // muzzle relative to the shoulder when aiming straight ahead
 
 const REJOIN = 500;                                 // ms you stay somewhere before he follows you there
+const CARDS = '[class*="bg-card/"]';                 // the page's boxes
+const EMPTY = 0.1;                                   // a card breaks once no more than this share of its letters is left
+const SAG = 90, TILT = 0.2;                          // how far its loose corner drops: at most this many px, and this angle
 const GLOW = 45;                                     // frames the upgrade ring lasts
 
 type Aim = "f" | "u" | "uf" | "d" | "df"
@@ -74,6 +80,9 @@ type Fire = { c: Char; t: number; life: number; heat: number; mask?: Mask };
 type Smoke = { x: number; y: number; vx: number; life: number; max: number; r: number };   // t < 0: about to catch
 type Bullet = { x: number; y: number; vx: number; vy: number; life: number; rocket: boolean };
 type Bit = { x: number; y: number; vx: number; vy: number; life: number; color: string; s: number; g?: number };
+
+type Card = { el: HTMLElement; chars: Char[]; broken: boolean };
+type Swing = { el: HTMLElement; a: number; v: number; rest: number };
 
 type Pose = { stride: number; air: boolean; moving: boolean; face: 1 | -1; aim: number; flash: boolean }
 
@@ -171,6 +180,13 @@ function shatter(root: HTMLElement): { chars: HTMLElement[]; restore: () => void
   return { chars, restore: () => swaps.forEach(([w, t]) => w.replaceWith(t)) }   // original nodes go back, so React is unaffected
 }
 
+/** The outline of a card whose top corner on the loose side has been torn off. */
+function torn(w: number, h: number, looseRight: boolean) {
+  const edge = [[46, 0], [38, 11], [25, 8], [21, 23], [7, 26], [0, 42]].map(([x, y]) => [looseRight ? w - x : x, y])
+  const pts = looseRight ? [[0, 0], ...edge, [w, h], [0, h]] : [[w, 0], ...edge, [0, h], [w, h]]
+  return `polygon(${pts.map(([x, y]) => `${x}px ${y}px`).join(",")})`
+}
+
 export function TextRunner({ onExit }: { onExit: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [score, setScore] = useState(0)
@@ -189,10 +205,14 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
   useEffect(() => {
     const main = document.querySelector("main") as HTMLElement
     const cv = canvas.current!, ctx = cv.getContext("2d")!
+    const frame = main.parentElement!
+    frame.style.overflowX = "clip"                   // a hanging card must not make a phone scroll sideways
+    main.style.isolation = "isolate"                 // and stays in front of the page background, see breakCards
     const { hidden, unfreeze } = freezeLive(main)
     const { chars: els, restore } = shatter(main)
     const sheets = SOLDIERS.map((s) => { const i = new Image(); i.src = s.url; return i })   // all loaded up front so an upgrade is instant
     const flames = createFire(), puff = makePuff(), smoke: Smoke[] = [], embers: Smoke[] = []
+    const cardOf = new Map<Char, Card>(), touched = new Set<Card>(), swings: Swing[] = [], broken: HTMLElement[] = []
     let chars: Char[] = [], rows = new Map<number, Char[]>()
     // content box of main (inside its padding): where he spawns
     const bounds = () => {
@@ -205,7 +225,8 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       const sy = window.scrollY, sx = window.scrollX
       chars = els.map((el, i) => {
         const r = el.getBoundingClientRect(), old = chars[i]
-        const box = { x: r.left + sx, y: r.top + sy + r.height * 0.18, w: hidden(el, r) ? 0 : r.width, h: r.height * 0.7 }
+        const box = { x: r.left + sx, y: r.top + sy + r.height * 0.18, w: hidden(el, r) || el.closest(".overflow-hidden")?.clientHeight === 0 ? 0 : r.width,   // 0: out of sight, like the text of a closed card
+           h: r.height * 0.7 }
         // keep the same object when re-measuring: fires hold on to it
         return old ? Object.assign(old, box) : { el, ...box, alive: true, burning: false, color: getComputedStyle(el).color }
       })
@@ -226,6 +247,13 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       box = bounds()
     }
     resize()
+    const cards = new Map<Element, Card>()
+    for (const c of chars) {
+      const el = c.el.closest<HTMLElement>(CARDS)
+      if (!el) continue
+      const card = cards.get(el) ?? { el, chars: [], broken: false }
+      cards.set(el, card); card.chars.push(c); cardOf.set(c, card)
+    }
     document.fonts?.ready.then(measure)
 
     const p = { x: 0, y: 0, vx: 0, vy: 0, face: 1 as 1 | -1, ground: false, drop: 0, cool: 0, flash: 0, t: 0, float: false }
@@ -276,6 +304,8 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       c.alive = false
       c.el.style.visibility = "hidden"
       for (let i = 0; i < debris; i++) bits.push({ x: c.x + Math.random() * c.w, y: c.y + Math.random() * c.h, vx: (Math.random() - 0.5) * 6, vy: -Math.random() * 6, life: 40 + Math.random() * 30, color, s: 2 + Math.random() * 2 })
+      const card = cardOf.get(c)
+      if (card && !card.broken) touched.add(card)
       setScore(++kills)
       if (levelFor(kills) > level) {
         level = levelFor(kills); glow = GLOW
@@ -283,6 +313,31 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
           const a = (i / 36) * Math.PI * 2, v = 3 + Math.random() * 3
           bits.push({ x: p.x + SW / 2, y: p.y + SH / 2, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, life: 35 + Math.random() * 20, color: i % 2 ? "#7ee05a" : "#ffd43b", s: 3 })
         }
+      }
+    }
+
+    /** Cards that were just hit: the ones left empty snap off at one top corner and swing from the other. */
+    const breakCards = () => {
+      for (const card of touched) {
+        const seen = card.chars.filter((c) => c.w >= 1), left = seen.filter((c) => c.alive)
+        if (left.length > seen.length * EMPTY) continue
+        card.broken = true
+        for (const c of left) destroy(c, 4)
+        const { el } = card, r = el.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight
+        const looseRight = p.x + SW / 2 - scrollX > r.left + r.width / 2      // the side he is on gives way
+        const dir = looseRight ? 1 : -1, x = (looseRight ? r.right : r.left) + scrollX, y = r.top + scrollY
+        Object.assign(el.style, { transition: "none", transformOrigin: looseRight ? "0 0" : "100% 0", clipPath: torn(w, h, looseRight), pointerEvents: "none", opacity: "0.8", position: "relative", zIndex: "-1" })   // behind the text it sags over
+        broken.push(el)
+        swings.push({ el, a: 0, v: dir * 0.004, rest: dir * Math.min(TILT, Math.asin(Math.min(1, SAG / w))) })
+        for (let i = 0; i < 26; i++) bits.push({ x: x - dir * Math.random() * 46, y: y + Math.random() * 30, vx: dir * (Math.random() * 5 - 1), vy: -Math.random() * 5, life: 45 + Math.random() * 35, color: i % 3 ? "#3a4250" : "#8b95a5", s: 2 + Math.random() * 4 })
+        for (let i = 0; i < 5; i++) smoke.push({ x: x - dir * Math.random() * 50, y: y + 10, vx: (Math.random() - 0.5) * 0.8, life: 0, max: 60 + Math.random() * 40, r: 6 + Math.random() * 5 })
+      }
+      touched.clear()
+      for (let i = swings.length - 1; i >= 0; i--) {
+        const s = swings[i]
+        s.v = (s.v + (s.rest - s.a) * 0.018) * 0.955; s.a += s.v
+        if (Math.abs(s.v) < 1e-5 && Math.abs(s.rest - s.a) < 1e-4) { s.a = s.rest; swings.splice(i, 1) }
+        s.el.style.rotate = `${s.a}rad`
       }
     }
 
@@ -363,13 +418,17 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
     addEventListener("keydown", down); addEventListener("keyup", up)
     addEventListener("resize", resize)
 
-    const step = () => {
+    let due = 0                                      // when the next frame should run
+    const step = (now: number) => {
+      raf = requestAnimationFrame(step)
+      if (now < due - 2) return                      // a faster screen: wait, or everything would speed up with it
+      due = Math.max(due + FRAME, now - FRAME)
       const th = thumbs.current, touch = modeRef.current === "touch"
       const left = keys.has("arrowleft") || keys.has("a") || th.mx < -0.3, right = keys.has("arrowright") || keys.has("d") || th.mx > 0.3
-      const run = keys.has("shift") || Math.abs(th.mx) > 0.9, fire = th.fire || keys.has("j") || keys.has("x") || (trigger && modeRef.current === "mouse")
+      const run = keys.has("shift"), fire = th.fire || keys.has("j") || keys.has("x") || (trigger && modeRef.current === "mouse")
       const aimUp = keys.has("arrowup"), aimDown = keys.has("arrowdown") || keys.has("s"), moving = left !== right
       const keyAim: Aim = modeRef.current === "mouse" ? "f" : aimUp ? (moving ? "uf" : "u") : aimDown ? (moving || p.ground ? "df" : "d") : "f"
-      const speed = run ? RUN : WALK
+      const speed = run ? RUN : Math.abs(th.mx) > 0.3 ? THUMB * Math.min(1, Math.abs(th.mx) / 0.9) : WALK
       p.vx = left === right ? p.vx * 0.7 : (right ? speed : -speed)
       if (left !== right && !(modeRef.current === "mouse" && pointer)) p.face = right ? 1 : -1
       if (p.float) { p.vy = 0; if (left || right || keys.has(" ")) { p.float = false } }
@@ -447,8 +506,8 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       }
       for (let i = bits.length - 1; i >= 0; i--) { const q = bits[i]; q.x += q.vx; q.y += q.vy; q.vy += q.g ?? 0.35; if (--q.life <= 0) bits.splice(i, 1) }
 
-
       burn()
+      breakCards()
 
       // draw
       ctx.clearRect(0, 0, innerWidth, innerHeight)
@@ -509,7 +568,6 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
         ctx.globalAlpha = 1
       }
       drawSprite(ctx, SOLDIERS[level], sheets[level], p.x - ox, p.y - oy, { stride: p.t * 1.4, air: !p.ground, moving: Math.abs(p.vx) > 0.5, face: p.face, aim, flash: p.flash > 0 })
-      raf = requestAnimationFrame(step)
     }
     raf = requestAnimationFrame(step)
 
@@ -519,6 +577,8 @@ export function TextRunner({ onExit }: { onExit: () => void }) {
       removeEventListener("pointerup", release); removeEventListener("pointercancel", release); removeEventListener("blur", release)
       removeEventListener("mousedown", swallow, true); removeEventListener("click", swallow, true)
       removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("resize", resize); removeEventListener("scroll", onScroll); removeEventListener("wheel", onWheel)
+      for (const el of broken) for (const k of ["transition", "transform-origin", "clip-path", "pointer-events", "opacity", "position", "z-index", "rotate"]) el.style.removeProperty(k)
+      frame.style.removeProperty("overflow-x"); main.style.removeProperty("isolation")
       restore()
       unfreeze()
     }
