@@ -30,7 +30,7 @@ type CardProps = { name: string; tag: ReactNode; summary: string; label: string;
 function Card({ children, ...c }: CardProps) {
   const [open, setOpen] = useState(false);
   return (
-    <article className={`rounded-lg border bg-card/70 p-6 backdrop-blur transition-all ${open ? "border-primary md:col-span-2" : "border-border hover:-translate-y-1 hover:border-primary hover:shadow-[0_20px_60px_-20px_var(--primary)]"}`}>
+    <article className={`rounded-lg border bg-card/70 p-6 backdrop-blur transition-all ${open ? "border-primary md:col-span-full" : "border-border hover:-translate-y-1 hover:border-primary hover:shadow-[0_20px_60px_-20px_var(--primary)]"}`}>
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="w-full text-left">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -72,7 +72,7 @@ export function Projects() {
   return (
     <>
       <p className="mt-3 text-sm text-muted-foreground">Things I build for myself. Click a card for the full story.</p>
-      <div className="mt-8 grid gap-5 md:grid-cols-2">
+      <div className="mt-8 grid grid-flow-dense gap-5 md:grid-cols-2 lg:grid-cols-3">
         {PROJECTS.map((p) => (
           <Card key={p.name} {...p} label="what it is"
             tag={p.extension ? <><span className="mr-2 rounded border border-primary px-1.5 py-0.5 text-primary">Chrome extension</span>{p.tag}</> : p.tag}>
